@@ -1,0 +1,23 @@
+{
+  "name": "surfacephp/studio",
+  "type": "project",
+  "license": "MIT",
+  "require": {
+    "php": "^8.4.1",
+    "ext-pdo_sqlite": "*",
+    "ext-mbstring": "*",
+    "doctrine/dbal": "^4.3",
+    "nytodev/inertia-bundle": "^3.3",
+    "symfony/framework-bundle": "8.2.*",
+    "symfony/twig-bundle": "8.2.*",
+    "symfony/yaml": "8.2.*",
+    "symfony/process": "8.2.*",
+    "symfony/filesystem": "8.2.*",
+    "paragonie/sodium_compat": "^2.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "Studio\\": "src/"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+home:
+  path: /
+  controller: Studio\Home
+  methods: [GET]
+action:
+  path: /action
+  controller: Studio\Home::action
+  methods: [POST]
+artifact:
+  path: /artifact/{id}
+  controller: Studio\Home::download
+  methods: [POST]
+  requirements: { id: '\d+' }

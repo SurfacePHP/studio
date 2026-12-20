@@ -1,0 +1,32 @@
+name: Surface build
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Build profile
+        required: true
+        type: choice
+        options: [development, production]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: [self-hosted, linux, surface]
+    timeout-minutes: 30
+    env:
+      APP_ENV: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify and build the application
+        run: |
+          if test -f composer.json; then composer install --no-dev --no-interaction; fi
+          surface check .
+          surface build . "$RUNNER_TEMP/app-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          tar -czf "$RUNNER_TEMP/application.tar.gz" -C "$RUNNER_TEMP/app-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: surface-${{ inputs.profile }}
+          path: ${{ runner.temp }}/application.tar.gz
+          if-no-files-found: error

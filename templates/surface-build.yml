@@ -1,0 +1,176 @@
+name: Surface build
+run-name: Surface ${{ inputs.target }} · ${{ inputs.profile }} · ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [linux, windows, macos, android, aab, ios, ipa]
+        required: true
+      profile:
+        type: choice
+        options: [development, production]
+        required: true
+      app_id: { type: string, required: true }
+      label: { type: string, required: true }
+      version: { type: string, required: true }
+      code: { type: string, required: true }
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.target == 'windows' && 'windows-latest' || (inputs.target == 'macos' || inputs.target == 'ios' || inputs.target == 'ipa') && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ inputs.target }}
+      APP_ENV: ${{ inputs.profile }}
+      SURFACE_APP_ID: ${{ inputs.app_id }}
+      SURFACE_APP_LABEL: ${{ inputs.label }}
+      SURFACE_APP_VERSION: ${{ inputs.version }}
+      SURFACE_ANDROID_APP_ID: ${{ inputs.app_id }}
+      SURFACE_ANDROID_LABEL: ${{ inputs.label }}
+      SURFACE_ANDROID_VERSION_NAME: ${{ inputs.version }}
+      SURFACE_ANDROID_VERSION_CODE: ${{ inputs.code }}
+      SURFACE_APPLE_APP_ID: ${{ inputs.app_id }}
+      SURFACE_APPLE_LABEL: ${{ inputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: project
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - name: Install verified Surface SDK
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            windows) sdk=windows-x64; sha=986d73909d0ce861fda431e4f935dd6f62b4714daf2e25d2edb81f8276db38ae ;;
+            macos|ios|ipa) sdk=macos-arm64; sha=a78768a38c41881299f0f7dbf50903de17937b0c4d3e30a0e19406e05a02114f ;;
+            linux|android|aab) sdk=linux-x64; sha=752230f59a6cfb0a03fcf61adfb1087f7259121fbd3b13e2694de57fbfbb0162 ;;
+            *) exit 1 ;;
+          esac
+          curl --proto '=https' -fsSL --retry 3 "https://github.com/SurfacePHP/surface/releases/download/v0.5.0/surface-sdk-$sdk.zip" -o sdk.zip
+          test "$(php -r 'echo hash_file("sha256","sdk.zip");')" = "$sha"
+          if [[ "$TARGET" == windows ]]; then
+            pwsh -NoProfile -Command 'Expand-Archive -LiteralPath sdk.zip -DestinationPath sdk -ErrorAction Stop'
+          else
+            unzip -q sdk.zip -d sdk
+          fi
+          mkdir out
+          if [[ -f project/composer.json ]]; then
+            composer --working-dir=project install --no-dev --no-scripts --no-plugins --no-interaction --no-progress
+          fi
+      - if: inputs.target == 'windows'
+        shell: pwsh
+        run: |
+          & .\sdk\surface.cmd build "$PWD\project" "$PWD\Application"
+          if ($LASTEXITCODE) { throw 'Windows build failed' }
+          & "$env:SystemRoot\System32\tar.exe" -a -cf out/Application.zip Application
+      - if: inputs.target == 'linux'
+        run: |
+          sdk/surface build "$PWD/project" "$PWD/Application"
+          zip -qry out/Application.zip Application
+      - if: inputs.target == 'macos'
+        run: |
+          sdk/surface build "$PWD/project" "$PWD/Application.app"
+          ditto -c -k --keepParent Application.app out/Application.zip
+      - if: inputs.target == 'ios' || inputs.target == 'ipa'
+        name: Build iOS on Xcode
+        run: |
+          set -euo pipefail
+          export SURFACE_IOS_TARGET=aarch64-apple-ios-sim
+          if [[ "$TARGET" == ipa ]]; then export SURFACE_IOS_TARGET=aarch64-apple-ios; fi
+          rustup default stable
+          rustup target add "$SURFACE_IOS_TARGET"
+          export APPLE_APP_OUTPUT="$PWD/ios"
+          sdk/surface build "$PWD/project" --platform ios
+          mkdir Payload
+          mv ios/build.*/SurfacePHP.app Payload/
+          app=Payload/SurfacePHP.app
+          plutil -replace CFBundleVersion -string "$SURFACE_ANDROID_VERSION_CODE" "$app/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$SURFACE_APP_VERSION" "$app/Info.plist"
+          if [[ "$TARGET" == ios ]]; then
+            codesign --force --sign - "$app"
+            ditto -c -k --keepParent "$app" out/Application.zip
+          fi
+      - if: inputs.target == 'ipa'
+        name: Sign device IPA
+        env:
+          P12: ${{ secrets.SURFACE_IOS_P12 }}
+          PASSWORD: ${{ secrets.SURFACE_IOS_PASSWORD }}
+          PROVISION: ${{ secrets.SURFACE_IOS_PROVISION }}
+          ENTITLEMENTS: ${{ secrets.SURFACE_IOS_ENTITLEMENTS }}
+          IDENTITY: ${{ secrets.SURFACE_IOS_IDENTITY }}
+        run: |
+          set -euo pipefail
+          : "${P12:?Missing SURFACE_IOS_P12}" "${PROVISION:?Missing provisioning profile}" "${ENTITLEMENTS:?Missing entitlements}" "${IDENTITY:?Missing identity}"
+          app=Payload/SurfacePHP.app
+          key="$RUNNER_TEMP/sign.keychain-db"
+          pass="$(openssl rand -hex 32)"
+          security create-keychain -p "$pass" "$key"
+          trap 'security delete-keychain "$key"' EXIT
+          security unlock-keychain -p "$pass" "$key"
+          printf '%s' "$P12" | base64 -D > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -P "$PASSWORD" -T /usr/bin/codesign -k "$key"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$key"
+          printf '%s' "$PROVISION" | base64 -D > "$app/embedded.mobileprovision"
+          printf '%s' "$ENTITLEMENTS" | base64 -D > "$RUNNER_TEMP/entitlements.plist"
+          codesign --keychain "$key" --force --sign "$IDENTITY" --entitlements "$RUNNER_TEMP/entitlements.plist" "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent Payload out/Application.ipa
+      - if: inputs.target == 'android' || inputs.target == 'aab'
+        name: Build Android
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          sdk/surface build "$PWD/project" "$PWD/base.apk" --platform android
+          if [[ "$TARGET" == android ]]; then mv base.apk out/Application.apk; exit 0; fi
+          curl --proto '=https' -fsSL https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o bundletool.jar
+          echo 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  bundletool.jar' | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" convert --output-format proto -o proto.apk base.apk
+          python3 - <<'PY'
+          import re, zipfile
+          with zipfile.ZipFile('proto.apk') as src, zipfile.ZipFile('module.zip','w') as dst:
+              for n in src.namelist():
+                  if n.endswith('/') or n.startswith('META-INF/'): continue
+                  prefix = 'root/'
+                  if n == 'AndroidManifest.xml': prefix = 'manifest/'
+                  elif re.fullmatch(r'classes\d*\.dex',n): prefix = 'dex/'
+                  elif n == 'resources.pb' or n.startswith(('lib/','res/','assets/')): prefix = ''
+                  dst.writestr(prefix+n,src.read(n))
+          PY
+          java -jar bundletool.jar build-bundle --modules=module.zip --output=out/Application.aab
+          java -jar bundletool.jar validate --bundle=out/Application.aab
+      - if: inputs.profile == 'production' && (inputs.target == 'android' || inputs.target == 'aab')
+        name: Sign Android
+        env:
+          STORE: ${{ secrets.SURFACE_ANDROID_KEYSTORE }}
+          ALIAS: ${{ secrets.SURFACE_ANDROID_ALIAS }}
+          STORE_PASS: ${{ secrets.STUDIO_STORE_PASS }}
+          KEY_PASS: ${{ secrets.STUDIO_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          : "${STORE:?Missing Android keystore}" "${ALIAS:?Missing key alias}" "${STORE_PASS:?Missing keystore password}"
+          export KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+          printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          if [[ "$TARGET" == android ]]; then
+            signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+            "$signer" sign --ks "$RUNNER_TEMP/upload.jks" --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS out/Application.apk
+            "$signer" verify out/Application.apk
+          else
+            jarsigner -keystore "$RUNNER_TEMP/upload.jks" -storepass:env STORE_PASS -keypass:env KEY_PASS out/Application.aab "$ALIAS"
+            jarsigner -verify out/Application.aab
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: surface-${{ inputs.target }}
+          path: out/Application.*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

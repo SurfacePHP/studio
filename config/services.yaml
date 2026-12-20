@@ -1,0 +1,5 @@
+services:
+  Studio\Home:
+    autowire: true
+    tags: ['controller.service_arguments']
+  Studio\Workspace: ~
