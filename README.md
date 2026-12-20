@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SurfacePHP/surface/releases/tag/v0.6.0-beta.1">Get the beta</a> ·
+  <a href="https://github.com/SurfacePHP/surface/releases/latest">Get the SDK</a> ·
   <a href="#cross-platform-builds">GitHub Actions</a> ·
   <a href="#automation">Automation</a> ·
   <a href="LICENSE">MIT license</a>
@@ -14,7 +14,7 @@ Run a PHP project, follow its build log and download the finished app from your 
 
 ## Start Studio
 
-Install the [desktop SDK beta](https://github.com/SurfacePHP/surface/releases/tag/v0.6.0-beta.1)
+Install the [desktop SDK](https://github.com/SurfacePHP/surface/releases/latest)
 for Linux x64, Windows x64 or Apple silicon. Studio is included.
 
 ```sh
@@ -105,7 +105,8 @@ The separate Automation action still dispatches your existing `surface.yml`.
 
 Select **Builds → Platform and format → Build with**. Local builds use the
 working tree. GitHub Actions builds the pushed branch, using the pinned
-Surface 0.5.0 SDK and a hosted Ubuntu, Windows or Apple Silicon macOS runner.
+Surface 0.6.0 SDK and a hosted Ubuntu, Windows or Apple Silicon macOS runner.
+The workflow verifies the SDK against the signed release checksums before extraction.
 Only the target, mode, label, application ID, version and build number are
 sent as workflow inputs. Configure dependencies, custom icons, environment
 variables and any additional build steps in the repository. The template

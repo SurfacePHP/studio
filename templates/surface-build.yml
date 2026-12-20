@@ -44,19 +44,31 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: '8.5'
+          extensions: sodium
           tools: composer:v2
           coverage: none
       - name: Install verified Surface SDK
         run: |
           set -euo pipefail
           case "$TARGET" in
-            windows) sdk=windows-x64; sha=986d73909d0ce861fda431e4f935dd6f62b4714daf2e25d2edb81f8276db38ae ;;
-            macos|ios|ipa) sdk=macos-arm64; sha=a78768a38c41881299f0f7dbf50903de17937b0c4d3e30a0e19406e05a02114f ;;
-            linux|android|aab) sdk=linux-x64; sha=752230f59a6cfb0a03fcf61adfb1087f7259121fbd3b13e2694de57fbfbb0162 ;;
+            windows) sdk=windows-x64 ;;
+            macos|ios|ipa) sdk=macos-arm64 ;;
+            linux|android|aab) sdk=linux-x64 ;;
             *) exit 1 ;;
           esac
-          curl --proto '=https' -fsSL --retry 3 "https://github.com/SurfacePHP/surface/releases/download/v0.5.0/surface-sdk-$sdk.zip" -o sdk.zip
-          test "$(php -r 'echo hash_file("sha256","sdk.zip");')" = "$sha"
+          base=https://github.com/SurfacePHP/surface/releases/download/v0.6.0
+          archive="surface-sdk-$sdk.zip"
+          for file in SHA256SUMS SHA256SUMS.sig "$archive"; do
+            curl --proto '=https' -fsSL --retry 3 "$base/$file" -o "$file"
+          done
+          php -r '
+            $key = hex2bin("e8fec51b47684766da24ccba57e6397d7e6af4746f4704863e9b2810c7cd6781");
+            $sums = file_get_contents("SHA256SUMS");
+            if (!sodium_crypto_sign_verify_detached(file_get_contents("SHA256SUMS.sig"), $sums, $key)) exit(1);
+            $entry = hash_file("sha256", $argv[1])."  ".$argv[1];
+            if (!in_array($entry, explode("\n", $sums), true)) exit(1);
+          ' "$archive"
+          mv "$archive" sdk.zip
           if [[ "$TARGET" == windows ]]; then
             pwsh -NoProfile -Command 'Expand-Archive -LiteralPath sdk.zip -DestinationPath sdk -ErrorAction Stop'
           else
