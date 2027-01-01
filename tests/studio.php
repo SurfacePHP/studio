@@ -30,6 +30,21 @@ try {
     ensure($studio->state()['hideSetup'], 'Setup preference did not persist');
 
     $queue = ['action' => 'queue', 'id' => $id];
+    foreach (['../app', '--release', 'ipa', 'apk'] as $format) {
+        try {
+            $studio->action($queue + ['task' => 'build', 'argument' => $format]);
+            throw new RuntimeException('Unexpected desktop format accepted');
+        } catch (InvalidArgumentException) {
+        }
+    }
+    $expected = match (PHP_OS_FAMILY) {
+        'Linux' => ['appimage'=>'AppImage', 'flatpak'=>'flatpak', 'pacman'=>'pkg.tar.zst', 'deb'=>'deb', 'rpm'=>'rpm'],
+        'Darwin' => ['dmg'=>'dmg', 'pkg'=>'pkg'],
+        'Windows' => ['exe'=>'exe', 'msi'=>'msi', 'msix'=>'msix'],
+    };
+    foreach ([''=>'zip'] + $expected as $format => $extension) {
+        ensure(Studio\Release::extension($format) === $extension, 'Wrong artifact extension');
+    }
     try {
         $studio->action($queue + ['task' => 'unknown']);
         throw new RuntimeException('Unexpected task accepted');
@@ -53,6 +68,26 @@ try {
     foreach ([false,true] as $builds) {
         $tools = $studio->action(['action'=>'test-mcp','builds'=>$builds])['tools'];
         ensure(in_array('job_log',$tools,true) && in_array('queue',$tools,true)===$builds, 'MCP permissions mismatch');
+    }
+    if (PHP_OS_FAMILY === 'Linux') {
+        $build = $studio->action($queue + ['task'=>'build', 'argument'=>'deb'])['jobId'];
+        $file = realpath($root)."/build-$build.deb";
+        file_put_contents($file, 'package');
+        $db = new PDO("sqlite:$root/studio.sqlite");
+        $db->prepare("UPDATE jobs SET status='succeeded', output=? WHERE id=?")->execute([$file, $build]);
+        $db->prepare("UPDATE requests SET config=? WHERE job=?")->execute(['{"mode":"production"}', $build]);
+        unset($db);
+        ensure($studio->artifact($build) === $file, 'Wrong package');
+        symlink($file, "$file.sig");
+        try {
+            $studio->artifact($build, true);
+            throw new RuntimeException('Accepted linked signature');
+        } catch (InvalidArgumentException) {
+        }
+        unlink("$file.sig");
+        file_put_contents("$file.sig", 'signature');
+        ensure($studio->artifact($build, true) === "$file.sig", 'Missing signature');
+        ensure($studio->state()['jobs'][0]['signedPackage'], 'No signature download');
     }
     $studio->action(['action' => 'remove', 'id' => $id]);
     ensure(!$studio->state()['jobs'] && is_file("$root/my project/app.php"), 'Unsafe removal');

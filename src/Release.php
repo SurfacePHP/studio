@@ -77,8 +77,7 @@ final class Release
                 'ipa' => $this->apple(),
                 'publish' => $this->publish($arg),
                 'ota', 'rollback' => (new Updates())->execute($this->job),
-                'plugin-add', 'plugin-remove' => $this->call(['composer', $task === 'plugin-add' ? 'require' : 'remove',
-                    '--no-interaction', '--no-scripts', '--no-plugins', $arg], [], $this->project),
+                'plugin-add', 'plugin-remove' => $this->plugin($task, $arg),
                 'dispatch' => $this->dispatch(),
                 'remote' => RemoteBuild::run($config, $arg, $this->work, $this->output),
                 default => throw new RuntimeException('Unknown job.'),
@@ -91,12 +90,56 @@ final class Release
         }
     }
 
+    public static function extension(string $format): string
+    {
+        if ($format === '') {
+            return 'zip';
+        }
+        $allowed = match (PHP_OS_FAMILY) {
+            'Windows' => ['exe', 'msi', 'msix'],
+            'Darwin' => ['dmg', 'pkg'],
+            'Linux' => ['appimage', 'flatpak', 'pacman', 'deb', 'rpm'],
+            default => [],
+        };
+        if (!in_array($format, $allowed, true)) {
+            throw new \InvalidArgumentException('Unsupported desktop package format.');
+        }
+        return ['appimage'=>'AppImage', 'pacman'=>'pkg.tar.zst'][$format] ?? $format;
+    }
+
+    private function plugin(string $task, string $package): void
+    {
+        if (is_file("$this->sdk/local-plugins.php") && (is_file("$this->sdk/catalog.sha256") || getenv('SURFACE_PLUGIN_CATALOG'))) {
+            $this->call([PHP_BINARY, "$this->sdk/local-plugins.php", $task === 'plugin-add' ? 'add' : 'remove', $package], [], $this->project);
+            return;
+        }
+        $this->call(['composer', $task === 'plugin-add' ? 'require' : 'remove',
+            '--no-interaction', '--no-scripts', '--no-plugins', $package], [], $this->project);
+    }
+
     private function desktop(): void
     {
         $target = "$this->work/Application".(PHP_OS_FAMILY === 'Darwin' ? '.app' : '');
         $command = PHP_OS_FAMILY === 'Windows'
             ? ['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',"$this->sdk/surface.ps1"]
             : ["$this->sdk/surface"];
+        $format = $this->job['argument'] ?? '';
+        if ($format !== '') {
+            $extension = self::extension($format);
+            if (!str_ends_with($this->output, '.'.$extension)) {
+                throw new RuntimeException('Unexpected package extension.');
+            }
+            $windows = PHP_OS_FAMILY === 'Windows';
+            $args = [...$command, 'build', $this->project, $this->output, $windows ? '-Format' : '--format', $format];
+            if ($this->config['mode'] === 'production') {
+                $args[] = $windows ? '-Release' : '--release';
+            }
+            $this->call($args, [
+                'SURFACE_MACOS_APP_ID'=>$this->config['appId'], 'SURFACE_MACOS_LABEL'=>$this->config['label'],
+                'SURFACE_APP_BUILD'=>$this->config['code'],
+            ]);
+            return;
+        }
         $this->call([...$command, 'build', $this->project, $target]);
         if (PHP_OS_FAMILY === 'Darwin') {
             $this->call(['ditto', '-c', '-k', '--keepParent', $target, $this->output]);

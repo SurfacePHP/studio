@@ -105,8 +105,9 @@ The separate Automation action still dispatches your existing `surface.yml`.
 
 Select **Builds → Platform and format → Build with**. Local builds use the
 working tree. GitHub Actions builds the pushed branch, using the pinned
-Surface 0.6.0 SDK and a hosted Ubuntu, Windows or Apple Silicon macOS runner.
+Surface 1.0.0 SDK and a hosted Ubuntu, Windows or Apple Silicon macOS runner.
 The workflow verifies the SDK against the signed release checksums before extraction.
+Use local builds if the release has no `SHA256SUMS.sig`. Keep signature verification enabled.
 Only the target, mode, label, application ID, version and build number are
 sent as workflow inputs. Configure dependencies, custom icons, environment
 variables and any additional build steps in the repository. The template

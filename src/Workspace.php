@@ -51,11 +51,15 @@ final class Workspace
             $project['config'] = $this->profile($project);
             $project['plugins'] = (object) Profile::plugins($project['path']);
         }
+        $jobs = $this->db->fetchAllAssociative("SELECT jobs.*, json_extract(config,'$.mode') AS mode,
+                CASE WHEN jobs.task='remote' THEN requests.argument END AS remote,
+                json_extract(config,'$.version') AS version FROM jobs LEFT JOIN requests ON requests.job=jobs.id ORDER BY id DESC");
+        foreach ($jobs as $index => $job) {
+            $jobs[$index]['signedPackage'] = $this->hasSignature($job);
+        }
         return [
             'projects' => $projects,
-            'jobs' => $this->db->fetchAllAssociative("SELECT jobs.*, json_extract(config,'$.mode') AS mode,
-                CASE WHEN jobs.task='remote' THEN requests.argument END AS remote,
-                json_extract(config,'$.version') AS version FROM jobs LEFT JOIN requests ON requests.job=jobs.id ORDER BY id DESC"),
+            'jobs' => $jobs,
             'platform' => PHP_OS_FAMILY === 'Darwin' ? 'macOS' : PHP_OS_FAMILY,
             'sdk' => is_file($this->cli) && is_file("$this->sdk/sdk-version")
                 ? trim(file_get_contents("$this->sdk/sdk-version")) : null,
@@ -163,18 +167,34 @@ final class Workspace
         return ($saved ? json_decode($saved, true, flags: JSON_THROW_ON_ERROR) : []) + Profile::defaults($project['name']);
     }
 
-    public function artifact(int $id): string
+    private function hasSignature(array $job): bool
     {
-        $path = $this->db->fetchOne("SELECT output FROM jobs WHERE id=? AND status='succeeded'", [$id]);
+        return PHP_OS_FAMILY === 'Linux' && $job['task'] === 'build' && $job['mode'] === 'production'
+            && $job['status'] === 'succeeded' && is_string($job['output'])
+            && preg_match('/\.(AppImage|flatpak|pkg\.tar\.zst|deb|rpm)$/D', $job['output'])
+            && is_file($job['output'].'.sig') && !is_link($job['output'].'.sig');
+    }
+
+    public function artifact(int $id, bool $signature = false): string
+    {
+        $job = $this->db->fetchAssociative("SELECT jobs.*, json_extract(config,'$.mode') AS mode
+            FROM jobs LEFT JOIN requests ON requests.job=jobs.id WHERE id=? AND status='succeeded'", [$id]);
+        $path = $job['output'] ?? null;
         if (!is_string($path) || !is_file($path) || is_link($path) || dirname(realpath($path)) !== $this->data) {
             throw new InvalidArgumentException('Artifact unavailable.');
+        }
+        if ($signature) {
+            if (!$this->hasSignature($job)) {
+                throw new InvalidArgumentException('Signature unavailable.');
+            }
+            return $path.'.sig';
         }
         return $path;
     }
 
     private function hasGo(): bool
     {
-        return is_file("$this->sdk/preview-server.php") || is_file("$this->sdk/preview-server.py");
+        return is_file("$this->sdk/preview-server.php");
     }
 
     private function command(string $task, string ...$args): Process
@@ -326,6 +346,9 @@ final class Workspace
                 }
                 $profile = Profile::validate($this->profile($project));
                 $argument = (string) ($input['argument'] ?? '');
+                if ($task === 'build') {
+                    Release::extension($argument);
+                }
                 if ($task === 'remote') {
                     RemoteBuild::format($argument, $profile);
                 }
@@ -383,7 +406,8 @@ final class Workspace
                 $this->process = $this->command($task, $job['path'], ...$args);
                 $this->process->setEnv($env + Release::withoutSecrets());
             } else {
-                $ext = ['build'=>'zip', 'android'=>'apk', 'aab'=>'aab', 'ipa'=>'ipa', 'ota'=>'zip'][$task] ?? null;
+                $ext = $task === 'build' ? Release::extension($job['argument'] ?? '')
+                    : (['android'=>'apk', 'aab'=>'aab', 'ipa'=>'ipa', 'ota'=>'zip'][$task] ?? null);
                 if ($task === 'remote') {
                     $ext = RemoteBuild::format($job['argument'], $config);
                 }

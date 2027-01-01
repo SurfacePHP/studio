@@ -56,6 +56,7 @@ type Job = {
   created: number
   ended: number | null
   output: string | null
+  signedPackage: boolean
 }
 type State = {
   mcp: McpServer
@@ -1158,10 +1159,20 @@ function Home(initial: State & { token: string }) {
                 <footer>
                   <form method="post" action={`/artifact/${job.id}`}>
                     <input type="hidden" name="token" value={initial.token} />
-                    <button className="button primary">
+                    <button type="submit" className="button primary">
                       <Download />
                       Download
                     </button>
+                    {job.signedPackage && (
+                      <button
+                        type="submit"
+                        className="button"
+                        name="signature"
+                        value="1"
+                      >
+                        Download signature
+                      </button>
+                    )}
                   </form>
                   {job.mode === 'production' &&
                     ['ipa', 'aab'].includes(job.task) && (
@@ -1246,6 +1257,12 @@ function BuildPanel({
   if (host === 'linux') Object.assign(local, { android: 'android', aab: 'aab' })
   if (host === 'macos') local.ipa = 'ipa'
   const [target, setTarget] = useState(host)
+  const [format, setFormat] = useState('')
+  const packages: Record<string, string[]> = {
+    linux: ['appimage', 'flatpak', 'pacman', 'deb', 'rpm'],
+    macos: ['dmg', 'pkg'],
+    windows: ['exe', 'msi', 'msix'],
+  }
   const [provider, setProvider] = useState('local')
   const [installed, setInstalled] = useState(false)
   const remote = provider !== 'local'
@@ -1255,7 +1272,7 @@ function BuildPanel({
       <h2>New build</h2>
       <div className="fields">
         <label htmlFor="build-target">
-          Platform and format
+          Platform
           <select
             id="build-target"
             value={target}
@@ -1266,7 +1283,7 @@ function BuildPanel({
           >
             {Object.entries(targets).map(([id, name]) => (
               <option key={id} value={id}>
-                {name}
+                {!remote && id === host ? platform : name}
               </option>
             ))}
           </select>
@@ -1285,6 +1302,24 @@ function BuildPanel({
             <option value="github">GitHub Actions</option>
           </select>
         </label>
+        {!remote && target === host && (
+          <label htmlFor="desktop-format">
+            Package format
+            <select
+              id="desktop-format"
+              name="format"
+              value={format}
+              onChange={(event) => setFormat(event.target.value)}
+            >
+              <option value="">ZIP</option>
+              {packages[host]?.map((item) => (
+                <option key={item} value={item}>
+                  {item === 'appimage' ? 'AppImage' : item.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <small>
         {remote
@@ -1311,7 +1346,7 @@ function BuildPanel({
           className="button primary"
           disabled={busy || (remote ? !repository : !local[target])}
           onClick={() => {
-            if (!remote) start(local[target])
+            if (!remote) start(local[target], target === host ? format : '')
             else if (
               window.confirm(
                 `Build ${targets[target]} from ${repository}@${branch} via GitHub Actions? Runner charges may apply.`,

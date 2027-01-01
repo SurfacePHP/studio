@@ -37,7 +37,7 @@ final class Home
             return new Response('Forbidden', 403);
         }
         try {
-            $file = $workspace->artifact($id);
+            $file = $workspace->artifact($id, $request->request->get('signature') === '1');
             $response = new BinaryFileResponse($file, headers: ['Content-Type'=>'application/octet-stream'], public: false);
             return $response->setContentDisposition('attachment', basename($file));
         } catch (\InvalidArgumentException) {
